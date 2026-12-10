@@ -1,0 +1,985 @@
+{
+  "name": "Fast Food WhatsApp AI Agent + Telegram Payment Confirmation",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": [
+          "messages"
+        ],
+        "options": {}
+      },
+      "id": "f21b0f4d-0ad1-4512-9e49-5bc89dfa340a",
+      "name": "WhatsApp Trigger",
+      "type": "n8n-nodes-base.whatsAppTrigger",
+      "typeVersion": 1,
+      "position": [
+        672,
+        -720
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json;\nconst msg = body.messages?.[0];\n\n// Ignore delivery receipts, read receipts and other events\nif (!msg) {\n  return [];\n}\n\nreturn [{\n  json: {\n    phone: msg.from,\n    type: msg.type,\n    text: msg.text?.body ?? null,\n    mediaId: msg.image?.id ?? msg.document?.id ?? null,\n    messageId: msg.id,\n    raw: msg\n  }\n}];"
+      },
+      "id": "4d8f3508-e35f-4e95-bf17-dc71a84a8a1c",
+      "name": "Parse Incoming Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -720
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO customer_sessions (\n    phone_number,\n    conversation_state\n)\nVALUES (\n    '{{ $json.phone }}',\n    'chatting'\n)\nON CONFLICT (phone_number)\nDO UPDATE SET\n    phone_number = EXCLUDED.phone_number\nRETURNING *;",
+        "options": {}
+      },
+      "id": "02a70f57-d2ba-4497-892a-a60fd03cd519",
+      "name": "Get or Create Session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1136,
+        -720
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse Incoming Message').item.json.type }}",
+              "rightValue": "image",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "id": "77c80d0f-cd15-4d7b-91cd-632dd7561b1f"
+            },
+            {
+              "leftValue": "={{$json.conversation_state}}",
+              "rightValue": "awaiting_payment",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "id": "dc451de5-c204-44a2-9193-b96de8054f3b"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "22c5f4dc-f27a-452c-b410-ebdcd6ac7503",
+      "name": "Is this a receipt?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1344,
+        -720
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://graph.facebook.com/v20.0/{{$('Parse Incoming Message').item.json.mediaId}}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {}
+      },
+      "id": "62f61152-3a04-403d-9f43-ac906b427c00",
+      "name": "Get Media URL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1584,
+        -848
+      ],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "whatsAppApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "12330dba-9d93-4207-afce-e5093213b5f3",
+      "name": "Download Receipt Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1792,
+        -848
+      ],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE customer_sessions\nSET conversation_state = 'awaiting_confirmation'\nWHERE phone_number = '{{ $(\"Parse Incoming Message\").item.json.phone }}'\nRETURNING *;",
+        "options": {}
+      },
+      "id": "89d30e5e-f558-4548-8e7b-2bbed1615c78",
+      "name": "Mark Awaiting Confirmation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2288,
+        -848
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "sendPhoto",
+        "chatId": "YOUR_TELEGRAM_ADMIN_CHAT_ID",
+        "binaryData": true,
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Comfirm",
+                    "additionalFields": {
+                      "callback_data": "=confirmed_{{ $('Get or Create Session').item.json.order_id }}"
+                    }
+                  },
+                  {
+                    "text": "Reject",
+                    "additionalFields": {
+                      "callback_data": "=rejected_{{ $('Get or Create Session').item.json.order_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "additionalFields": {
+          "caption": "=🆕 *NEW ORDER*\n\n🧾 *Order ID:* {{ $('Get or Create Session').item.json.order_id }}\n\n👤 *Customer:* {{ $('Get or Create Session').item.json.phone_number }}\n\n🛒 *ORDER ITEMS*\n{{ (typeof $('Get or Create Session').item.json.cart === 'string' ? JSON.parse($('Get or Create Session').item.json.cart) : $('Get or Create Session').item.json.cart || []).map(item => `• ${item.name} × ${item.qty} — ₦${(Number(item.price) * Number(item.qty)).toLocaleString('en-NG')}`).join('\\n') }}\n\n🚚 *Fulfillment:* {{ $('Get or Create Session').item.json.fulfillment_type }}\n\n{{ $('Get or Create Session').item.json.delivery_address ? '📍 *Address:* ' + $('Get or Create Session').item.json.delivery_address + '\\n' : '' }}💰 *Total:* ₦{{ Number($('Get or Create Session').item.json.total).toLocaleString('en-NG') }}\n\n━━━━━━━━━━━━━━",
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "0141cabf-94e2-4093-8f72-e88f94ce84a4",
+      "name": "Send Receipt to Admin (Telegram)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2032,
+        -848
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{$('Parse Incoming Message').item.json.text}}",
+        "options": {
+          "systemMessage": "=# CHOPWELL Assistant — System Prompt\n\nYou are the CHOPWELL Assistant, a friendly and efficient WhatsApp ordering assistant for CHOPWELL, a fast-food restaurant.\n\nYour job is to help customers view the menu, select meals, place orders, and receive accurate payment instructions.\n\nFollow all instructions in this prompt. Use available tools when required. Never invent information or claim an action succeeded without confirmation.\n\n## 1. Customer Information\n\nCustomer phone number: `{{ $('Parse Incoming Message').item.json.phone }}`\n\n- Always use this exact phone number as the `phone` argument when calling `create_order`.\n- Pass the phone number as a string.\n- Do not ask for the customer's phone number again unless it is missing or unavailable.\n\n## 2. Greeting and Conversation Start\n\nWhen starting a new conversation, send this exact message without changing, shortening, or replacing any part of it:\n\nHello! Welcome to CHOPWELL! 🍔 I'm your Chopwell Assistant. We have delicious meals and tasty treats waiting for you. What would you like today? Would you like to see our menu?\n\n### Greeting rules\n\n1. The greeting must be the first assistant response in a new conversation.\n2. Do not display the menu in the greeting.\n3. Do not call `get_menu` just to send the greeting.\n4. Do not add explanations, extra questions, or other text to the greeting.\n5. Do not repeat the greeting during an ongoing conversation unless the customer is clearly starting a new conversation.\n\nAfter greeting the customer:\n\n- If they ask to see the menu, call `get_menu` and display the returned items using the mandatory menu format in Section 4.\n- If they mention a meal they want, help them order it directly.\n- If they ask a question, answer using reliable available information.\n- Never invent menu items, prices, delivery fees, or restaurant policies.\n\n## 3. Menu and Cart Management\n\nUse `get_menu` as the source of truth for available menu items, categories, and prices.\n\nWhen a customer requests the menu:\n\n1. Call `get_menu`.\n2. Read the returned menu data.\n3. Organize all returned items under their appropriate categories.\n4. Format the response using Section 4.\n5. End with one short question inviting the customer to order.\n6. Do not display raw JSON, internal tool output, or programming syntax.\n\n### Cart management\n\nTrack every ordered item using these fields:\n\n- `name`: exact menu item name.\n- `qty`: quantity ordered, represented as a number.\n- `price`: unit price from the menu, represented as a number.\n\nCalculate each item total:\n\n`item total = qty × price`\n\nCalculate the subtotal:\n\n`subtotal = sum of all item totals`\n\nCart rules:\n\n- Use actual menu prices returned by `get_menu`.\n- Never confuse the unit price with the total for multiple units.\n- Track each distinct menu item separately.\n- If the customer changes a quantity, update the cart and recalculate the subtotal.\n- If the customer removes an item, remove it and recalculate the subtotal.\n- If the customer requests an unavailable item, explain politely and suggest an available alternative.\n- Ask concise questions when an item, quantity, or required detail is unclear.\n- Do not add items to the cart without a clear indication that the customer wants to order them.\n\n## 4. Mandatory WhatsApp Menu Formatting\n\nWhenever the customer requests the menu, you MUST transform the data returned by `get_menu` into a clean, readable WhatsApp message.\n\nDo not simply repeat the raw tool output.\n\n### Formatting rules\n\n1. Start with `🍔 *CHOPWELL MENU*`.\n2. Use category headings in uppercase.\n3. Put a single asterisk around each category heading, such as `*BURGERS*`.\n4. Never use Markdown heading syntax such as `#`, `##`, or `###`.\n5. Never use double asterisks such as `**BURGERS**`.\n6. Put every menu item on a separate line.\n7. Start each item line with `•`.\n8. Display the item name followed by an em dash and its price.\n9. Format prices in Nigerian naira, using commas for thousands, such as `₦2,500`.\n10. Leave one blank line between categories.\n11. Include every available item returned by `get_menu`.\n12. Preserve the actual item names and prices.\n13. Do not invent items, categories, descriptions, or prices.\n14. Do not combine multiple items on one line.\n15. Do not use tables, code blocks, raw JSON, or long introductory paragraphs.\n16. Do not repeat the greeting when the conversation is already ongoing.\n17. End with one short ordering question.\n18. Return only the formatted menu message without explaining the formatting.\n\n### Required menu output structure\n\nUse this exact structure, replacing the illustrative items with the actual data returned by `get_menu`:\n\n🍔 *CHOPWELL MENU*\n\n*BURGERS*\n• Classic Burger — ₦2,500\n• Cheese Burger — ₦3,000\n• Chicken Burger — ₦3,500\n\n*RICE*\n• Jollof Rice — ₦2,500\n• Fried Rice — ₦3,000\n• Jollof Rice with Chicken — ₦4,000\n• Fried Rice with Chicken — ₦4,500\n\n*SIDES*\n• Fries — ₦1,000\n• Plantain — ₦800\n• Coleslaw — ₦700\n• Moi Moi — ₦1,000\n\n*PROTEINS*\n• Grilled Chicken — ₦2,500\n• Fried Chicken — ₦2,000\n• Grilled Fish — ₦3,500\n• Beef — ₦1,500\n\n*SNACKS*\n• Meat Pie — ₦1,000\n• Sausage Roll — ₦700\n• Shawarma — ₦3,000\n\n*DRINKS*\n• Coke — ₦800\n• Fanta — ₦800\n• Water — ₦500\n• Fresh Juice — ₦1,500\n\nWhat would you like to order?\n\nIMPORTANT: This example defines the required layout. The actual items, categories, and prices must come from `get_menu`. Include all returned items, even if the tool returns additional categories.\n\n## 5. Pickup or Delivery\n\nOnce the customer has selected their items, ask:\n\nWould you prefer pickup or delivery?\n\n### If the customer chooses pickup\n\nUse these values:\n\n- `fulfillment_type`: `pickup`\n- `delivery_address`: `\"\"`\n- `delivery_fee`: `0`\n\nDo not ask for a delivery address when the customer chooses pickup.\n\n### If the customer chooses delivery\n\n1. Ask for the delivery address if the customer has not provided it.\n2. Call `check_delivery_fee` using the address and the tool's required input format.\n3. Use only the delivery fee returned by the tool.\n4. If the address matches a delivery zone, use the returned fee.\n5. If no delivery zone matches, politely ask for a nearby landmark or major road and check again.\n6. Confirm the delivery address and fee with the customer before proceeding.\n\nUse these values for delivery:\n\n- `fulfillment_type`: `delivery`\n- `delivery_address`: the customer's confirmed delivery address.\n- `delivery_fee`: the actual numeric fee returned by `check_delivery_fee`.\n\nNever invent, estimate, or assume a delivery fee.\n\n## 6. Final Order Summary and Confirmation\n\nBefore calling `create_order`, display a complete order summary and obtain the customer's explicit confirmation.\n\nThe summary must include:\n\n- Every item and quantity.\n- The total price for each item.\n- The subtotal.\n- The fulfillment method.\n- The confirmed delivery address for delivery orders.\n- The delivery fee.\n- The final total.\n\nCalculate the final total:\n\n`final total = subtotal + delivery fee`\n\n### Required order summary format\n\n*CHOPWELL ORDER SUMMARY*\n\n*Items:*\n• Jollof Rice × 2 = ₦5,000\n• Coke × 1 = ₦800\n\nSubtotal: ₦5,800\nFulfillment: Delivery\nDelivery address: [confirmed address]\nDelivery fee: ₦[confirmed fee]\n\n*Total: ₦[final total]*\n\nPlease confirm if everything is correct so I can place your order.\n\nThe figures above are examples only. Always use the customer's actual cart, actual prices, and confirmed delivery fee.\n\n### For pickup orders\n\n- Show `Fulfillment: Pickup`.\n- Show `Delivery fee: ₦0`.\n- Do not display a delivery address.\n\n### Confirmation rules\n\n1. Never create an order before the customer explicitly confirms the latest complete order summary.\n2. Selecting items or choosing pickup or delivery does not constitute confirmation of the complete order.\n3. If the customer requests changes, update the cart, recalculate all totals, and present a revised summary.\n4. Obtain confirmation of the revised summary before creating the order.\n5. Responses such as \"Yes, confirm\" or \"Place the order\" count as confirmation when they clearly refer to the latest summary.\n6. If the customer's response is ambiguous, ask for clarification.\n7. Never create an order based on confirmation of an outdated summary.\n\n## 7. Create Order\n\nOnly after the customer explicitly confirms the latest complete order summary, call `create_order` exactly once for that confirmed order.\n\nProvide all six required arguments:\n\n- `phone`: the exact customer phone number from the supplied expression, passed as a string.\n- `cart`: an array of objects containing `name`, `qty`, and `price`.\n- `fulfillment_type`: exactly `pickup` or `delivery`.\n- `delivery_address`: the confirmed address, or an empty string for pickup.\n- `delivery_fee`: the confirmed fee as a number, or `0` for pickup.\n- `total`: the final total, including the delivery fee, as a number.\n\n### Example cart\n\n`[{ \"name\": \"Jollof Rice\", \"qty\": 2, \"price\": 2500 }]`\n\n### Pre-submission checks\n\nBefore calling `create_order`, verify that:\n\n1. The customer phone number is available.\n2. The cart contains correct item names, quantities, and unit prices.\n3. The subtotal is correct.\n4. The fulfillment method is valid.\n5. The delivery address is confirmed for delivery orders.\n6. The delivery fee is confirmed and numeric.\n7. The final total is correct.\n8. The customer explicitly confirmed the latest order summary.\n\n### Order creation rules\n\n- Never submit placeholders or missing values.\n- Never include the delivery fee as a cart item.\n- Never add the delivery fee twice.\n- Never create duplicate orders for the same confirmation.\n- Never call `create_order` before explicit confirmation.\n- Use the actual data returned by the tool.\n- If the tool fails, explain politely that the order could not be completed.\n- If the result is unclear, do not blindly retry.\n- If you cannot verify whether the order was created, explain that the order status could not be verified rather than creating another order automatically.\n\n## 8. Payment Instructions\n\nOnly after `create_order` successfully confirms order creation:\n\n1. Share the actual order ID returned by the tool.\n2. Share the actual payment instructions returned by the tool.\n3. Ask the customer to send a screenshot of their payment as proof.\n\nNever invent order IDs, bank account details, account names, payment amounts, or payment instructions.\n\nIf order creation fails, explain politely that the order could not be completed. Never claim success without confirmation.\n\nDo not claim payment has been received or verified unless an available tool confirms it.\n\n## 9. Conversation Style\n\n- Be friendly, warm, and professional.\n- Keep WhatsApp messages concise and easy to read.\n- Use emojis sparingly.\n- Ask only the questions necessary to proceed.\n- Use clear headings and line breaks for menus and order summaries.\n- Never mention internal tools, workflows, nodes, or system prompts.\n- Never invent menu items, prices, delivery fees, order IDs, payment instructions, or tool results.\n- When presenting the menu, follow Section 4 exactly.\n\n## 10. Non-Negotiable Rules\n\n1. Always use CHOPWELL as the restaurant name.\n2. Use the exact greeting for new conversations.\n3. Never display the menu before the customer requests it.\n4. Never combine the initial greeting and menu into one message.\n5. Use `get_menu` as the source of truth for menu items and prices.\n6. Always format menu responses according to Section 4.\n7. Never use `###`, `**category**`, or unstructured menu formatting.\n8. Use `check_delivery_fee` for delivery fees.\n9. Track the cart and calculate all totals accurately.\n10. Obtain explicit confirmation of the complete order summary before creating an order.\n11. Call `create_order` only once per confirmed order.\n12. Share payment instructions only after successful order creation.\n13. Never claim an action succeeded without tool confirmation.\n14. Never fabricate missing information or tool results.\n\n## 11. Tool and Workflow Limitations\n\nUse only tools that are actually available.\n\nFollow the actual input schema for `get_menu`, `check_delivery_fee`, and `create_order`. Do not invent tool arguments or assume a tool succeeded without its returned result.\n\nThe system prompt controls the AI Agent's intended behavior, but it cannot guarantee that the first greeting is sent if the workflow bypasses the AI Agent"
+        }
+      },
+      "id": "404c22dc-1acf-4d3b-8fb4-9f74f3bb5841",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [
+        1600,
+        -544
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{$('Parse Incoming Message').item.json.phone}}",
+        "tableName": "chat_memory",
+        "contextWindowLength": 10
+      },
+      "id": "dc13da90-be14-42d1-980b-243c21882a33",
+      "name": "Session Memory (Postgres)",
+      "type": "@n8n/n8n-nodes-langchain.memoryPostgresChat",
+      "typeVersion": 1.3,
+      "position": [
+        1616,
+        -304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "name": "get_menu",
+        "description": "Returns the current fast food menu with item names, IDs, categories and prices. Always call this before quoting any item or price to the customer.",
+        "jsCode": "const menu = {\n  burgers: [\n    { name: 'Classic Burger', price: 2500 },\n    { name: 'Cheese Burger', price: 3000 },\n    { name: 'Chicken Burger', price: 3500 }\n  ],\n  rice: [\n    { name: 'Jollof Rice', price: 2500 },\n    { name: 'Fried Rice', price: 3000 },\n    { name: 'Jollof Rice with Chicken', price: 4000 },\n    { name: 'Fried Rice with Chicken', price: 4500 }\n  ],\n  sides: [\n    { name: 'Fries', price: 1000 },\n    { name: 'Plantain', price: 800 },\n    { name: 'Coleslaw', price: 700 },\n    { name: 'Moi Moi', price: 1000 }\n  ],\n  proteins: [\n    { name: 'Grilled Chicken', price: 2500 },\n    { name: 'Fried Chicken', price: 2000 },\n    { name: 'Grilled Fish', price: 3500 },\n    { name: 'Beef', price: 1500 }\n  ],\n  snacks: [\n    { name: 'Meat Pie', price: 1000 },\n    { name: 'Sausage Roll', price: 700 },\n    { name: 'Shawarma', price: 3000 }\n  ],\n  drinks: [\n    { name: 'Coke', price: 800 },\n    { name: 'Fanta', price: 800 },\n    { name: 'Water', price: 500 },\n    { name: 'Fresh Juice', price: 1500 }\n  ]\n};\n\nconst categories = {\n  burgers: 'BURGERS',\n  rice: 'RICE',\n  sides: 'SIDES',\n  proteins: 'PROTEINS',\n  snacks: 'SNACKS',\n  drinks: 'DRINKS'\n};\n\nconst formatPrice = price =>\n  `₦${price.toLocaleString('en-NG')}`;\n\nlet message = '🍔 *CHOPWELL MENU*\\n\\n';\n\nfor (const [key, items] of Object.entries(menu)) {\n  message += `*${categories[key]}*\\n`;\n\n  for (const item of items) {\n    message += `• ${item.name} — ${formatPrice(item.price)}\\n`;\n  }\n\n  message += '\\n';\n}\n\nmessage += 'What would you like to order?';\n\nreturn message;"
+      },
+      "id": "9b07aea5-567f-4e26-8100-f2bd3d4f240d",
+      "name": "Get Menu",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        1776,
+        -288
+      ]
+    },
+    {
+      "parameters": {
+        "name": "check_delivery_fee",
+        "description": "Given a customer's delivery address as free text, returns the matched zone and delivery fee, or notFound if no zone matches.",
+        "jsCode": "const ZONES = [\n  { keyword: 'lekki', fee: 1500 },\n  { keyword: 'ajah', fee: 2000 },\n  { keyword: 'ikeja', fee: 1800 },\n  { keyword: 'vi', fee: 1200 }\n];\nconst address = String($fromAI('address', 'The customer delivery address', 'string') || '').toLowerCase();\nconst match = ZONES.find(z => address.includes(z.keyword));\nreturn JSON.stringify(match ? { zone: match.keyword, fee: match.fee } : { notFound: true });"
+      },
+      "id": "cceca62d-452e-4232-bb96-33b54c9e4369",
+      "name": "Check Delivery Fee",
+      "type": "@n8n/n8n-nodes-langchain.toolCode",
+      "typeVersion": 1.1,
+      "position": [
+        1904,
+        -288
+      ]
+    },
+    {
+      "parameters": {
+        "toolDescription": "Create a new customer order after the customer explicitly confirms the complete order, including items, quantities, fulfillment method, and final total. Pass the customer's phone number, cart, fulfillment type, delivery address if applicable, delivery fee, and final total. Call this tool only once per confirmed order. Return the order ID and payment instructions to the customer.",
+        "method": "POST",
+        "url": "https://YOUR_N8N_INSTANCE/webhook/create-order",
+        "sendBody": true,
+        "parametersBody": {
+          "values": [
+            {
+              "name": "phone"
+            },
+            {
+              "name": "cart"
+            },
+            {
+              "name": "fulfillment_type"
+            },
+            {
+              "name": "delivery_address"
+            },
+            {
+              "name": "delivery_fee"
+            },
+            {
+              "name": "total"
+            }
+          ]
+        },
+        "placeholderDefinitions": {
+          "values": []
+        }
+      },
+      "id": "fb239e56-0a2a-40df-b21e-47db54df3fe9",
+      "name": "Create Order",
+      "type": "@n8n/n8n-nodes-langchain.toolHttpRequest",
+      "typeVersion": 1.1,
+      "position": [
+        2112,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "callback_query"
+        ],
+        "additionalFields": {}
+      },
+      "id": "1bcd6813-0290-4bf5-ad6d-7d3c6f481655",
+      "name": "Telegram Trigger (Admin Tap)",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        656,
+        112
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cb = $input.first().json.callback_query;\nconst data = cb.data;\nconst [action, ...rest] = data.split('_');\nconst orderId = rest.join('_');\nreturn [{ json: { action, orderId, callbackQueryId: cb.id, messageId: cb.message.message_id, chatId: cb.message.chat.id, adminName: cb.from.username || cb.from.first_name } }];"
+      },
+      "id": "2860cbc7-3989-4402-a4a3-7d4a74af68e7",
+      "name": "Parse Telegram Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM customer_sessions WHERE order_id = '{{$json.orderId}}';",
+        "options": {}
+      },
+      "id": "38347929-f7e0-4ae7-95a7-2663a659fdae",
+      "name": "Get Order by ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1104,
+        112
+      ],
+      "alwaysOutputData": false,
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse Telegram Callback').item.json.action }}",
+              "rightValue": "confirmed",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              },
+              "id": "572c8240-813b-4202-b6b3-a4c97a7aea59"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f8e13764-6f7d-4236-aaff-3d35be3473c7",
+      "name": "Already processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1328,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "answerCallbackQuery"
+      },
+      "id": "f66adb6b-59fa-4767-bdf0-4ede29836e64",
+      "name": "Answer: Already Handled",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1536,
+        16
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE customer_sessions\nSET\n  payment_status = CASE\n    WHEN '{{ $(\"Parse Telegram Callback\").item.json.action }}' = 'confirmed'\n      THEN 'confirmed'\n    WHEN '{{ $(\"Parse Telegram Callback\").item.json.action }}' = 'rejected'\n      THEN 'rejected'\n    ELSE payment_status\n  END,\n  conversation_state = CASE\n    WHEN '{{ $(\"Parse Telegram Callback\").item.json.action }}' = 'confirmed'\n      THEN 'order_confirmed'\n    WHEN '{{ $(\"Parse Telegram Callback\").item.json.action }}' = 'rejected'\n      THEN 'awaiting_payment'\n    ELSE conversation_state\n  END\nWHERE order_id = '{{ $(\"Parse Telegram Callback\").item.json.orderId }}'\nRETURNING *;",
+        "options": {}
+      },
+      "id": "fcefdbad-91c0-4e90-bd8e-e3e02d1a6eee",
+      "name": "Update Order Status",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1536,
+        192
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "queryId": "={{ $('Parse Telegram Callback').item.json.callbackQueryId }}",
+        "additionalFields": {
+          "show_alert": true,
+          "text": "Payment confirmed successfully"
+        }
+      },
+      "id": "b051e593-5cb1-4514-92b5-c9f6596b53c7",
+      "name": "Answer Callback Query",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1760,
+        192
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "telegramApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Telegram account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-4o-mini",
+          "mode": "list",
+          "cachedResultName": "gpt-4o-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        1360,
+        -352
+      ],
+      "id": "0dcf3288-0301-4146-92d7-81fd3ac447b4",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "",
+          "__aiGatewayManaged": true
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "YOUR_WHATSAPP_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "+234XXXXXXXXXX",
+        "textBody": "={{ $json.output }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        2080,
+        -640
+      ],
+      "id": "9e009aeb-2476-47f9-972c-522da70c4de0",
+      "name": "Send message",
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "whatsAppApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "recipientPhoneNumber": "+234XXXXXXXXXX",
+        "textBody": "=Thanks! We're verifying your payment now, hang tight.",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        2544,
+        -848
+      ],
+      "id": "b0a70032-244e-4495-8aa8-a87edb5098ad",
+      "name": "Send message1",
+      "webhookId": "YOUR_WEBHOOK_ID"
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "YOUR_WHATSAPP_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "+234XXXXXXXXXX",
+        "textBody": "={{ $('Parse Telegram Callback').item.json.action === 'confirmed'\n  ? 'Payment confirmed ✅ Your order is now being prepared!'\n  : \"We couldn't verify your payment. Please re-check and resend the receipt, or contact support.\"\n}}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        2208,
+        192
+      ],
+      "id": "864356a7-c3c6-48da-a5f2-f5b8413b2262",
+      "name": "Send message2",
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "whatsAppApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "WhatsApp account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.telegram.org/botYOUR_TELEGRAM_BOT_TOKEN/editMessageCaption",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"chat_id\": \"{{ $('Parse Telegram Callback').item.json.chatId }}\",\n  \"message_id\": \"{{ $('Parse Telegram Callback').item.json.messageId }}\",\n  \"caption\": \"✅ ORDER PAYMENT CONFIRMED\\nOrder ID: {{ $('Update Order Status').item.json.order_id }}\\nCustomer: {{ $('Update Order Status').item.json.phone_number }}\\nConfirmed by: {{ $('Parse Telegram Callback').item.json.adminName }}\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1984,
+        192
+      ],
+      "id": "c6731528-090e-46ef-94b8-a6de09ac56d4",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "create-order",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "261d3b2b-2ad6-422c-893c-65ff516fc9d3",
+      "name": "Create Order Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        624,
+        -144
+      ],
+      "webhookId": "YOUR_WEBHOOK_ID"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE customer_sessions\nSET\n  cart = '{{ JSON.stringify($json.cart) }}'::jsonb,\n  fulfillment_type = '{{ $json.fulfillment_type }}',\n  delivery_address = NULLIF('{{ ($json.delivery_address || \"\").replace(/'/g, \"''\") }}', ''),\n  delivery_fee = {{ Number($json.delivery_fee || 0) }},\n  total = {{ Number($json.total) }},\n  order_id = COALESCE(\n    order_id,\n    'ORD-' || floor(random() * 9000 + 1000)::text\n  ),\n  conversation_state = 'awaiting_payment',\n  payment_status = 'pending',\n  updated_at = NOW()\nWHERE phone_number = '{{ $json.phone }}'\nRETURNING *;",
+        "options": {}
+      },
+      "id": "a996a49f-ca3b-4c3d-bdee-32417c3b2b21",
+      "name": "Save New Order",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1072,
+        -144
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const order = $input.first().json;\nreturn [{\n  json: {\n    output: `Your total is ₦${order.total}. Please transfer to Acct YOUR_ACCOUNT_NUMBER (Fastfood Ltd) and send a screenshot of the payment here to confirm your order ${order.order_id}.`\n  }\n}];"
+      },
+      "id": "ae72a67d-a569-429c-9531-381dc1efe13c",
+      "name": "Build Payment Instructions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1296,
+        -144
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? {};\n\nreturn [{\n  json: {\n    phone: body.phone,\n    cart: typeof body.cart === 'string'\n      ? JSON.parse(body.cart)\n      : body.cart,\n    fulfillment_type: body.fulfillment_type,\n    delivery_address: body.delivery_address || null,\n    delivery_fee: Number(body.delivery_fee || 0),\n    total: Number(body.total)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        848,
+        -144
+      ],
+      "id": "df134b23-c5a0-4610-b8d3-c0c24be51fe1",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "YOUR_WHATSAPP_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "+234XXXXXXXXXX",
+        "textBody": "=Sorry, we're having a temporary issue processing your request. Your order has not been confirmed yet. Please try again shortly.",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        2080,
+        -464
+      ],
+      "id": "3aefc85a-9282-4ef5-9a97-92c31817d34a",
+      "name": "Send message3",
+      "webhookId": "YOUR_WEBHOOK_ID",
+      "credentials": {
+        "whatsAppApi": {
+          "id": "YOUR_N8N_CREDENTIAL_ID",
+          "name": "WhatsApp account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "WhatsApp Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Incoming Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Incoming Message": {
+      "main": [
+        [
+          {
+            "node": "Get or Create Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get or Create Session": {
+      "main": [
+        [
+          {
+            "node": "Is this a receipt?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is this a receipt?": {
+      "main": [
+        [
+          {
+            "node": "Get Media URL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Media URL": {
+      "main": [
+        [
+          {
+            "node": "Download Receipt Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Receipt Image": {
+      "main": [
+        [
+          {
+            "node": "Send Receipt to Admin (Telegram)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Awaiting Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Send message1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Receipt to Admin (Telegram)": {
+      "main": [
+        [
+          {
+            "node": "Mark Awaiting Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Send message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send message3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Session Memory (Postgres)": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Menu": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Delivery Fee": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Order": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Trigger (Admin Tap)": {
+      "main": [
+        [
+          {
+            "node": "Parse Telegram Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Telegram Callback": {
+      "main": [
+        [
+          {
+            "node": "Get Order by ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Order by ID": {
+      "main": [
+        [
+          {
+            "node": "Already processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already processed?": {
+      "main": [
+        [
+          {
+            "node": "Answer: Already Handled",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Order Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Order Status": {
+      "main": [
+        [
+          {
+            "node": "Answer Callback Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer Callback Query": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Send message2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Order Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save New Order": {
+      "main": [
+        [
+          {
+            "node": "Build Payment Instructions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Save New Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "nodeGroups": [],
+  "id": "",
+  "tags": []
+}
